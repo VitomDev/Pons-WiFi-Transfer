@@ -33,11 +33,28 @@ std::optional<std::string> QueryParam(std::string_view query, std::string_view n
 std::string JsonEscape(std::string_view text);
 
 // A safe file name for anything a device sends: no folders, reserved
-// characters or device names, never empty.
-std::wstring SanitizeFileName(std::wstring_view name);
+// characters, device names or invisible characters that change how the name
+// reads ("gpj.exe" shown as "exe.jpg"), never empty. Longer ones than
+// `maxLength` are cut, keeping the extension.
+inline constexpr size_t kMaxNameLength = 200;
+std::wstring SanitizeFileName(std::wstring_view name, size_t maxLength = kMaxNameLength);
+
+// The longest name that fits in `folder` within Windows' path limit, with room
+// for " (99)" and the temporary extension.
+size_t MaxNameLength(const std::filesystem::path& folder);
 
 // `folder\name`, or "name (2).ext" and so on when that file already exists.
 std::filesystem::path UniquePath(const std::filesystem::path& folder, const std::wstring& name);
+
+// Uploads are written as "name.pons-part" until they are complete.
+inline constexpr wchar_t kPartialExtension[] = L".pons-part";
+
+// Gives a completely received file its real name in `folder`, or the next
+// free one when another upload takes it first. Waits a moment for a program
+// that has the file open (an antivirus, say). If it still cannot be renamed
+// the file is left where it is, never deleted, and its current path returned.
+std::filesystem::path KeepReceivedFile(const std::filesystem::path& partial, const std::filesystem::path& folder,
+                                       const std::wstring& name);
 
 // The Content-Disposition value that makes browsers save the file with its
 // real name, accents and all.

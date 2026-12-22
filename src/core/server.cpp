@@ -76,6 +76,18 @@ bool SendJson(SOCKET socket, int status, const std::string& json, bool keepAlive
     return SendResponse(socket, status, "application/json; charset=utf-8", json, keepAlive);
 }
 
+// The mark browsers put on downloads: Windows and Office then open the file
+// with their usual care. Drives without alternate streams (FAT) can't keep it.
+void MarkFromAnotherComputer(const std::filesystem::path& file) {
+    constexpr char kMark[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    HANDLE stream = CreateFileW((file.wstring() + L":Zone.Identifier").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (stream == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    WriteFile(stream, kMark, sizeof(kMark) - 1, &written, nullptr);
+    CloseHandle(stream);
+}
+
 bool SendError(SOCKET socket, int status, const std::string& message) {
     // Errors close the connection: what is left of the request is unknown.
     SendJson(socket, status, "{\"error\":\"" + JsonEscape(message) + "\"}", false);
@@ -388,13 +400,13 @@ bool Server::Handle(SOCKET socket, const RequestHead& request, Body& body) {
 
 bool Server::HandleUpload(SOCKET socket, const RequestHead& request, Body& body) {
     if (!request.hasContentLength) return SendError(socket, 411, "Length required");
-    const std::wstring name = SanitizeFileName(FromUtf8(QueryParam(request.query, "name").value_or("")));
-
     std::filesystem::path folder;
     {
         std::lock_guard lock(mutex_);
         folder = receiveFolder_;
     }
+    const std::wstring name =
+        SanitizeFileName(FromUtf8(QueryParam(request.query, "name").value_or("")), MaxNameLength(folder));
     std::error_code error;
     std::filesystem::create_directories(folder, error);
     ULARGE_INTEGER freeBytes{};
@@ -404,8 +416,14 @@ bool Server::HandleUpload(SOCKET socket, const RequestHead& request, Body& body)
 
     // Written under a temporary name first, so a half-received file never
     // looks complete.
-    const std::filesystem::path partial = UniquePath(folder, name + L".pons-part");
-    HANDLE file = CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    std::filesystem::path partial;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    // Another upload of the same name may create it first: take the next one.
+    for (int tries = 0; tries < 100 && file == INVALID_HANDLE_VALUE; ++tries) {
+        partial = UniquePath(folder, name + kPartialExtension);
+        file = CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS) break;
+    }
     if (file == INVALID_HANDLE_VALUE) return SendError(socket, 500, "The file could not be saved on the PC.");
 
     const uint32_t id = BeginTransfer(Direction::FromDevice, name, request.contentLength);
@@ -413,9 +431,9 @@ bool Server::HandleUpload(SOCKET socket, const RequestHead& request, Body& body)
     uint64_t written = 0;
     bool ok = true;
     while (written < request.contentLength) {
-        const int count = body.Read(chunk.data(), chunk.size());
+        const int count = running_ ? body.Read(chunk.data(), chunk.size()) : -1;
         DWORD wrote = 0;
-        if (count <= 0 || !running_ || !WriteFile(file, chunk.data(), static_cast<DWORD>(count), &wrote, nullptr) ||
+        if (count <= 0 || !WriteFile(file, chunk.data(), static_cast<DWORD>(count), &wrote, nullptr) ||
             wrote != static_cast<DWORD>(count)) {
             ok = false;
             break;
@@ -428,10 +446,11 @@ bool Server::HandleUpload(SOCKET socket, const RequestHead& request, Body& body)
 
     std::filesystem::path saved;
     if (ok) {
-        saved = UniquePath(folder, name);
-        ok = MoveFileExW(partial.c_str(), saved.c_str(), 0) != FALSE;
+        MarkFromAnotherComputer(partial);
+        saved = KeepReceivedFile(partial, folder, name);
+    } else {
+        DeleteFileW(partial.c_str());
     }
-    if (!ok) DeleteFileW(partial.c_str());
     FinishTransfer(id, ok, saved);
     if (!ok) return SendError(socket, 500, "The file could not be saved on the PC.");
     return SendJson(socket, 200, "{\"name\":\"" + JsonEscape(ToUtf8(saved.filename().wstring())) + "\"}", request.keepAlive);

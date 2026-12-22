@@ -15,11 +15,14 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace pons;
@@ -196,6 +199,11 @@ TEST(SanitizesFileNames) {
     CHECK(SanitizeFileName(L"Fotó 日本.png") == L"Fotó 日本.png");
     const std::wstring longName = SanitizeFileName(std::wstring(300, L'x') + L".jpeg");
     CHECK(longName.size() == 200 && longName.ends_with(L".jpeg"));
+    // Reads as "photo exe.jpg", but is a program.
+    CHECK(SanitizeFileName(L"photo \u202Egpj.exe") == L"photo _gpj.exe");
+    CHECK(SanitizeFileName(L"\u2066a\u2069\u200F\u061C.txt") == L"_a___.txt");
+    CHECK(SanitizeFileName(L"0123456789abcdefgh.txt", 16) == L"0123456789ab.txt");
+    CHECK(SanitizeFileName(L"0123456789a\U0001F600.txt", 16) == L"0123456789a.txt");
 }
 
 TEST(FindsUniquePaths) {
@@ -207,6 +215,42 @@ TEST(FindsUniquePaths) {
     CHECK(UniquePath(folder, L"a.txt") == folder / L"a (2).txt");
     std::ofstream(folder / L"a (2).txt") << "x";
     CHECK(UniquePath(folder, L"a.txt") == folder / L"a (3).txt");
+    fs::remove_all(folder);
+}
+
+TEST(FitsNamesInLongFolders) {
+    CHECK(MaxNameLength(L"C:\\Users\\me\\Downloads") == 200);
+    const fs::path deep = L"C:\\" + std::wstring(177, L'd');  // 180 characters
+    const std::wstring name = SanitizeFileName(std::wstring(150, L'n') + L".jpg", MaxNameLength(deep));
+    CHECK(name.ends_with(L".jpg"));
+    CHECK((deep / (name + L".pons-part (99)")).wstring().size() == MAX_PATH - 1);
+    CHECK(MaxNameLength(L"C:\\" + std::wstring(300, L'd')) == 16);
+}
+
+TEST(KeepsReceivedFiles) {
+    const fs::path folder = TemporaryFolder() / L"keep";
+    fs::remove_all(folder);
+    fs::create_directories(folder);
+    const fs::path partial = folder / L"a.txt.pons-part";
+    std::ofstream(folder / L"a.txt") << "other";
+    std::ofstream(partial) << "x";
+    CHECK(KeepReceivedFile(partial, folder, L"a.txt") == folder / L"a (2).txt");
+    // Open in another program for a moment: waits for it.
+    std::ofstream(partial) << "y";
+    HANDLE scanner = CreateFileW(partial.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    std::thread release([&] {
+        Sleep(400);
+        CloseHandle(scanner);
+    });
+    const fs::path saved = KeepReceivedFile(partial, folder, L"b.txt");
+    release.join();
+    CHECK(saved == folder / L"b.txt");
+    // Never released: the file stays, complete, under its temporary name.
+    std::ofstream(partial) << "z";
+    scanner = CreateFileW(partial.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(KeepReceivedFile(partial, folder, L"c.txt") == partial);
+    CloseHandle(scanner);
+    CHECK(fs::exists(partial) && !fs::exists(folder / L"c.txt"));
     fs::remove_all(folder);
 }
 
@@ -317,6 +361,33 @@ TEST(ServerReceivesUploads) {
     CHECK(transfers[0].state == TransferState::Done && transfers[0].done == content.size());
     CHECK(transfers[0].direction == Direction::FromDevice);
     saved.close();
+    fs::remove_all(test.folder);
+}
+
+TEST(ServerKeepsEverySimultaneousUpload) {
+    TestServer test;
+    std::vector<std::thread> phones;
+    std::atomic<int> saved{0};
+    for (int i = 0; i < 8; ++i) {
+        phones.emplace_back([&, i] {
+            for (int n = 0; n < 5; ++n) {
+                const std::string content(1000 + i * 10 + n, 'p');
+                if (Request(test.port(), Post("/api/upload?t=" + test.token + "&name=same.jpg", content)).status == 200) ++saved;
+            }
+        });
+    }
+    for (auto& phone : phones) phone.join();
+    CHECK(saved == 40);
+    std::set<uintmax_t> sizes;
+    for (const auto& entry : fs::directory_iterator(test.folder)) {
+        CHECK(entry.path().extension() == L".jpg");
+        sizes.insert(entry.file_size());
+    }
+    CHECK(sizes.size() == 40);
+    // Marked as received from elsewhere, as a browser's downloads are.
+    std::ifstream mark(test.folder / L"same.jpg:Zone.Identifier", std::ios::binary);
+    CHECK(std::string(std::istreambuf_iterator<char>(mark), {}) == "[ZoneTransfer]\r\nZoneId=3\r\n");
+    mark.close();
     fs::remove_all(test.folder);
 }
 

@@ -164,20 +164,35 @@ std::string JsonEscape(std::string_view text) {
     return result;
 }
 
-std::wstring SanitizeFileName(std::wstring_view name) {
+namespace {
+
+// Direction marks, embeddings, overrides and isolates.
+bool IsBidiControl(wchar_t c) {
+    return c == 0x061C || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);
+}
+
+}  // namespace
+
+std::wstring SanitizeFileName(std::wstring_view name, size_t maxLength) {
     // Browsers may send a path; only the last part is the name.
     const size_t slash = name.find_last_of(L"/\\");
     if (slash != std::wstring_view::npos) name.remove_prefix(slash + 1);
 
     std::wstring result;
-    for (const wchar_t c : name) result += c < 0x20 || wcschr(L"<>:\"|?*", c) ? L'_' : c;
+    for (const wchar_t c : name) result += c < 0x20 || IsBidiControl(c) || wcschr(L"<>:\"|?*", c) ? L'_' : c;
     while (!result.empty() && (result.back() == L'.' || result.back() == L' ')) result.pop_back();
     while (!result.empty() && result.front() == L' ') result.erase(0, 1);
-    if (result.size() > 200) {
+    if (result.size() > maxLength) {
         // Keep the extension when shortening.
         const size_t dot = result.find_last_of(L'.');
-        const std::wstring extension = dot != std::wstring::npos && result.size() - dot <= 16 ? result.substr(dot) : L"";
-        result = result.substr(0, 200 - extension.size()) + extension;
+        const std::wstring extension =
+            dot != std::wstring::npos && result.size() - dot <= std::min<size_t>(16, maxLength / 2) ? result.substr(dot) : L"";
+        result.resize(maxLength - extension.size());
+        // Not half an emoji, nor an ending Windows would drop.
+        while (!result.empty() && (IS_HIGH_SURROGATE(result.back()) || result.back() == L'.' || result.back() == L' ')) {
+            result.pop_back();
+        }
+        result += extension;
     }
     if (result.empty() || result == L".") result = L"file";
 
@@ -188,6 +203,14 @@ std::wstring SanitizeFileName(std::wstring_view name) {
                           (stem.size() == 4 && (stem.starts_with(L"COM") || stem.starts_with(L"LPT")) && iswdigit(stem[3]));
     if (reserved) result = L"_" + result;
     return result;
+}
+
+size_t MaxNameLength(const std::filesystem::path& folder) {
+    // MAX_PATH counts the ending zero; one more for the backslash.
+    const size_t used = folder.wstring().size() + 1 + wcslen(L" (99)") + wcslen(kPartialExtension);
+    // In a folder too deep for any file, saving fails on its own.
+    constexpr size_t kMinimum = 16;
+    return used + kMinimum >= MAX_PATH - 1 ? kMinimum : std::min(kMaxNameLength, MAX_PATH - 1 - used);
 }
 
 std::filesystem::path UniquePath(const std::filesystem::path& folder, const std::wstring& name) {
@@ -201,6 +224,28 @@ std::filesystem::path UniquePath(const std::filesystem::path& folder, const std:
         candidate = folder / (stem + L" (" + std::to_wstring(i) + L")" + extension);
         if (!std::filesystem::exists(candidate, error)) return candidate;
     }
+}
+
+std::filesystem::path KeepReceivedFile(const std::filesystem::path& partial, const std::filesystem::path& folder,
+                                       const std::wstring& name) {
+    constexpr int kBusyTries = 20;
+    constexpr DWORD kBusyWaitMs = 100;
+    int busy = 0;
+    // Each lap that finds the name taken moves on to another one.
+    for (int taken = 0; taken < 100;) {
+        const std::filesystem::path target = UniquePath(folder, name);
+        if (MoveFileExW(partial.c_str(), target.c_str(), 0)) return target;
+        const DWORD error = GetLastError();
+        if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) {
+            ++taken;
+        } else if ((error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_ACCESS_DENIED) &&
+                   ++busy < kBusyTries) {
+            Sleep(kBusyWaitMs);
+        } else {
+            break;
+        }
+    }
+    return partial;
 }
 
 std::string AttachmentHeader(std::wstring_view fileName) {
