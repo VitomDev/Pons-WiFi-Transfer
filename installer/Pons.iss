@@ -1,7 +1,8 @@
 ; Pons WiFi Transfer installer (Inno Setup 6).
 ;
 ; Per-user install without administrator rights. Uninstalling removes the
-; settings too; received files stay where they were saved.
+; settings too; received files stay where they were saved. A silent upgrade
+; starts Pons again only if it was running before.
 ;
 ; Built by build.ps1, which passes /DBuildDir=<folder with Pons.exe>.
 
@@ -57,9 +58,13 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\Pons.exe"
 
 [Run]
 Filename: "{app}\Pons.exe"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\Pons.exe"; Flags: nowait; Check: WizardSilent
+; Silent upgrades (Vitool Box) bring back a Pons that was running.
+Filename: "{app}\Pons.exe"; Flags: nowait; Check: WizardSilent and WasRunning
 
 [Code]
+var
+  PonsWasRunning: Boolean;
+
 // Pons stops its server and exits when its window gets WM_CLOSE.
 procedure CloseRunningPons;
 var
@@ -68,6 +73,7 @@ var
 begin
   Window := FindWindowByClassName('PonsWiFiTransferWindow');
   if Window = 0 then Exit;
+  PonsWasRunning := True;
   PostMessage(Window, 16 { WM_CLOSE }, 0, 0);
   Attempts := 0;
   while (FindWindowByClassName('PonsWiFiTransferWindow') <> 0) and (Attempts < 50) do
@@ -76,6 +82,11 @@ begin
     Attempts := Attempts + 1;
   end;
   Sleep(300);
+end;
+
+function WasRunning: Boolean;
+begin
+  Result := PonsWasRunning;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
