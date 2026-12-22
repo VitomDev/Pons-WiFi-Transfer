@@ -453,8 +453,13 @@ bool Server::HandleUpload(SOCKET socket, const RequestHead& request, Body& body)
         ok = !saved.empty();
         if (ok && !marked) MarkFromAnotherComputer(saved);
     }
+    if (!ok) {
+        // Through the handle too: once closed, a program that opens the half
+        // file could keep it from being deleted.
+        FILE_DISPOSITION_INFO unwanted{TRUE};
+        SetFileInformationByHandle(file, FileDispositionInfo, &unwanted, sizeof(unwanted));
+    }
     CloseHandle(file);
-    if (!ok) DeleteFileW(partial.c_str());
     FinishTransfer(id, ok, saved);
     if (!ok) return SendError(socket, 500, "The file could not be saved on the PC.");
     return SendJson(socket, 200, "{\"name\":\"" + JsonEscape(ToUtf8(saved.filename().wstring())) + "\"}", request.keepAlive);
