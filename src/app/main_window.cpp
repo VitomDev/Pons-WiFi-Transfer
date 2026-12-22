@@ -387,6 +387,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 }
                 CheckIdleAndNetwork();
                 UpdateStatus();
+                UpdateKeepAwake();
             }
             return 0;
         case WM_SYSCOMMAND:
@@ -1079,6 +1080,16 @@ void MainWindow::OnTransfersChanged() {
     transferRows_ = server_.Transfers();
     std::reverse(transferRows_.begin(), transferRows_.end());
     InvalidateRect(transfers_, nullptr, FALSE);
+    UpdateKeepAwake();
+}
+
+// The PC doesn't go to sleep in the middle of a transfer; the rest of the time
+// it follows its own settings. The screen may turn off as usual.
+void MainWindow::UpdateKeepAwake() {
+    const bool active = server_.HasActiveTransfers();
+    if (active == keepingAwake_) return;
+    keepingAwake_ = active;
+    SetThreadExecutionState(active ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED : ES_CONTINUOUS);
 }
 
 void MainWindow::OpenTransfer(int row) {

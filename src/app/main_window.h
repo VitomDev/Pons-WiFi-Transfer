@@ -59,6 +59,7 @@ private:
     void ChooseFolder();
     std::filesystem::path ReceiveFolder() const;
     void OnTransfersChanged();
+    void UpdateKeepAwake();
     void OpenTransfer(int row);
     void ShareText();
     void ApplyPort();
@@ -93,6 +94,7 @@ private:
     // The idle timeout counts from here at the earliest (e.g. back from the tray).
     ULONGLONG idleSince_ = 0;
     bool confirming_ = false;
+    bool keepingAwake_ = false;
 
     Server server_;
     Settings settings_;
