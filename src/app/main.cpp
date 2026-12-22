@@ -20,7 +20,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     // One instance per user session. A second launch brings the running one
     // forward and hands it its files.
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\PonsWiFiTransfer.SingleInstance");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    // Access denied: the running one was started as administrator.
+    if (GetLastError() == ERROR_ALREADY_EXISTS || (!mutex && GetLastError() == ERROR_ACCESS_DENIED)) {
         if (HWND running = FindWindowW(pons::kMainWindowClass, nullptr)) {
             std::wstring list;
             for (const auto& file : files) list += file.wstring() + L"\n";
