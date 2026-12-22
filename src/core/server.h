@@ -9,8 +9,8 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <mutex>
-#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -45,6 +45,8 @@ struct ServerOptions {
     int port = 0;          // the first of ten ports tried
     std::filesystem::path receiveFolder;
     bool allowLoopback = false;  // tests talk to 127.0.0.1
+    // From the first byte of a request to the end of its headers.
+    DWORD headTimeoutMs = 10'000;
 };
 
 // The small HTTP server other devices talk to. Every request must carry the
@@ -58,7 +60,7 @@ public:
     Server& operator=(const Server&) = delete;
 
     bool Start(const ServerOptions& options);
-    // Closes every connection and waits for transfers in progress to end.
+    // Cuts every connection, and the transfers in progress with them.
     void Stop();
 
     void SetNotifyWindow(HWND window, UINT message) {
@@ -94,6 +96,8 @@ private:
 
     void AcceptLoop();
     void Serve(SOCKET socket);
+    // Reads until the blank line after the headers; npos when they never come.
+    size_t ReceiveHead(SOCKET socket, std::string& buffer) const;
     bool Handle(SOCKET socket, const RequestHead& request, Body& body);
     bool HandleUpload(SOCKET socket, const RequestHead& request, Body& body);
     bool HandleDownload(SOCKET socket, const RequestHead& request, uint32_t id);
@@ -115,7 +119,7 @@ private:
 
     mutable std::mutex mutex_;
     std::condition_variable idle_;
-    std::set<SOCKET> connections_;
+    std::map<SOCKET, uint32_t> connections_;  // and each one's peer address
     std::string token_;
     std::filesystem::path receiveFolder_;
     std::vector<SharedFile> files_;

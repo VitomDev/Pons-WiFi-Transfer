@@ -27,6 +27,17 @@ std::string_view TrimSpaces(std::string_view text) {
     return text;
 }
 
+// "keep-alive, Upgrade" contains the token "keep-alive".
+bool ListHasToken(std::string_view list, std::string_view token) {
+    while (!list.empty()) {
+        const size_t comma = list.find(',');
+        if (EqualsNoCase(TrimSpaces(list.substr(0, comma)), token)) return true;
+        if (comma == std::string_view::npos) break;
+        list.remove_prefix(comma + 1);
+    }
+    return false;
+}
+
 int HexValue(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -73,8 +84,8 @@ std::optional<RequestHead> ParseRequestHead(std::string_view head) {
             // The page never sends chunked bodies; refuse rather than misread one.
             return std::nullopt;
         } else if (EqualsNoCase(name, "Connection")) {
-            if (EqualsNoCase(value, "close")) request.keepAlive = false;
-            if (EqualsNoCase(value, "keep-alive")) request.keepAlive = true;
+            if (ListHasToken(value, "close")) request.keepAlive = false;
+            if (ListHasToken(value, "keep-alive")) request.keepAlive = true;
         }
     }
     return request;

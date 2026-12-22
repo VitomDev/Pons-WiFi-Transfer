@@ -17,6 +17,8 @@ constexpr size_t kMaxHeadBytes = 16 * 1024;
 constexpr size_t kMaxTextBytes = 64 * 1024;
 constexpr size_t kChunkBytes = 256 * 1024;
 constexpr size_t kMaxConnections = 32;
+// Browsers open six at most: one device cannot take them all.
+constexpr size_t kMaxConnectionsPerAddress = 12;
 constexpr size_t kMaxTransfers = 50;
 constexpr DWORD kSocketTimeoutMs = 30'000;
 constexpr int kPortsToTry = 10;
@@ -165,8 +167,13 @@ void Server::Stop() {
     if (acceptThread_.joinable()) acceptThread_.join();
 
     std::unique_lock lock(mutex_);
-    for (const SOCKET connection : connections_) shutdown(connection, SD_BOTH);
-    idle_.wait(lock, [this] { return connections_.empty(); });
+    for (const auto& [connection, peer] : connections_) shutdown(connection, SD_BOTH);
+    // The shutdown ends reads and refuses new sends, but a send already
+    // waiting for a stalled device goes on: cancel it. Each socket is only
+    // closed by its own thread, which needs this lock to do it.
+    do {
+        for (const auto& [connection, peer] : connections_) CancelIoEx(reinterpret_cast<HANDLE>(connection), nullptr);
+    } while (!idle_.wait_for(lock, std::chrono::milliseconds(100), [this] { return connections_.empty(); }));
     // A new session gets a new token: old links stop working.
     token_.clear();
 }
@@ -249,6 +256,8 @@ void Server::AcceptLoop() {
         const SOCKET connection = accept(listener_, reinterpret_cast<sockaddr*>(&peer), &peerSize);
         if (connection == INVALID_SOCKET) {
             if (!running_) return;
+            // A lasting error (no buffers left, say) must not spin a core.
+            if (WSAGetLastError() != WSAECONNRESET) Sleep(100);
             continue;
         }
         const uint32_t peerAddress = ntohl(peer.sin_addr.s_addr);
@@ -259,11 +268,14 @@ void Server::AcceptLoop() {
         }
         {
             std::lock_guard lock(mutex_);
-            if (!running_ || connections_.size() >= kMaxConnections) {
+            const auto fromPeer = std::count_if(connections_.begin(), connections_.end(),
+                                                [peerAddress](const auto& other) { return other.second == peerAddress; });
+            if (!running_ || connections_.size() >= kMaxConnections ||
+                static_cast<size_t>(fromPeer) >= kMaxConnectionsPerAddress) {
                 closesocket(connection);
                 continue;
             }
-            connections_.insert(connection);
+            connections_.emplace(connection, peerAddress);
         }
         // A stalled device cannot hold a connection forever.
         const DWORD timeout = kSocketTimeoutMs;
@@ -279,17 +291,37 @@ void Server::AcceptLoop() {
     }
 }
 
+size_t Server::ReceiveHead(SOCKET socket, std::string& buffer) const {
+    const auto setTimeout = [socket](DWORD timeout) {
+        setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    };
+    // An idle connection may wait for its next request, but once one starts
+    // its headers have a deadline: a byte now and then does not extend it.
+    // The body that may follow has no deadline, only the usual timeout.
+    ULONGLONG deadline = buffer.empty() ? 0 : GetTickCount64() + options_.headTimeoutMs;
+    size_t headEnd;
+    while ((headEnd = buffer.find("\r\n\r\n")) == std::string::npos) {
+        if (buffer.size() > kMaxHeadBytes) break;
+        if (deadline) {
+            const ULONGLONG now = GetTickCount64();
+            if (now >= deadline) break;
+            setTimeout(static_cast<DWORD>(deadline - now));
+        }
+        char chunk[4096];
+        const int received = recv(socket, chunk, sizeof(chunk), 0);
+        if (received <= 0) break;
+        buffer.append(chunk, static_cast<size_t>(received));
+        if (!deadline) deadline = GetTickCount64() + options_.headTimeoutMs;
+    }
+    setTimeout(kSocketTimeoutMs);
+    return headEnd;
+}
+
 void Server::Serve(SOCKET socket) {
     std::string buffer;
     while (running_) {
-        size_t headEnd;
-        while ((headEnd = buffer.find("\r\n\r\n")) == std::string::npos) {
-            if (buffer.size() > kMaxHeadBytes) return;
-            char chunk[4096];
-            const int received = recv(socket, chunk, sizeof(chunk), 0);
-            if (received <= 0) return;
-            buffer.append(chunk, static_cast<size_t>(received));
-        }
+        const size_t headEnd = ReceiveHead(socket, buffer);
+        if (headEnd == std::string::npos) return;
         const auto request = ParseRequestHead(std::string_view(buffer).substr(0, headEnd));
         if (!request) {
             SendError(socket, 400, "Bad request");
@@ -410,9 +442,9 @@ bool Server::HandleDownload(SOCKET socket, const RequestHead& request, uint32_t 
     {
         std::lock_guard lock(mutex_);
         const auto found = std::find_if(files_.begin(), files_.end(), [id](const SharedFile& file) { return file.id == id; });
-        if (found == files_.end()) return SendError(socket, 404, "This file is no longer shared.");
-        shared = *found;
+        if (found != files_.end()) shared = *found;
     }
+    if (shared.path.empty()) return SendError(socket, 404, "This file is no longer shared.");
     HANDLE file = CreateFileW(shared.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                               FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (file == INVALID_HANDLE_VALUE) return SendError(socket, 404, "The file could not be opened on the PC.");

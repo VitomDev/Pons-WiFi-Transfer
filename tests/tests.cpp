@@ -72,9 +72,7 @@ struct Response {
     std::string body;
 };
 
-// One request on a fresh connection, read to the end.
-Response Request(int port, const std::string& request) {
-    Response response;
+SOCKET Connect(int port) {
     SOCKET connection = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     sockaddr_in address{};
     address.sin_family = AF_INET;
@@ -82,8 +80,25 @@ Response Request(int port, const std::string& request) {
     address.sin_addr.s_addr = htonl(kLoopback);
     if (connect(connection, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
         closesocket(connection);
-        return response;
+        return INVALID_SOCKET;
     }
+    return connection;
+}
+
+template <typename Predicate>
+bool WaitFor(Predicate predicate, int milliseconds = 3000) {
+    for (int waited = 0; waited < milliseconds; waited += 10) {
+        if (predicate()) return true;
+        Sleep(10);
+    }
+    return predicate();
+}
+
+// One request on a fresh connection, read to the end.
+Response Request(int port, const std::string& request) {
+    Response response;
+    SOCKET connection = Connect(port);
+    if (connection == INVALID_SOCKET) return response;
     send(connection, request.data(), static_cast<int>(request.size()), 0);
     shutdown(connection, SD_SEND);
     std::string data;
@@ -111,10 +126,9 @@ struct TestServer {
     fs::path folder;
     std::string token;
 
-    TestServer() {
+    explicit TestServer(ServerOptions options = {}) {
         folder = TemporaryFolder() / L"received";
         fs::remove_all(folder);
-        ServerOptions options;
         options.address = kLoopback;
         options.port = 18642;
         options.receiveFolder = folder;
@@ -137,6 +151,8 @@ TEST(ParsesRequestHead) {
     CHECK(request->keepAlive);
     CHECK(!ParseRequestHead("GET /x HTTP/1.0\r\n")->keepAlive);
     CHECK(!ParseRequestHead("GET / HTTP/1.1\r\nConnection: close")->keepAlive);
+    CHECK(!ParseRequestHead("GET / HTTP/1.1\r\nConnection: TE, close")->keepAlive);
+    CHECK(ParseRequestHead("GET / HTTP/1.0\r\nConnection: Keep-Alive, TE")->keepAlive);
 }
 
 TEST(RejectsMalformedRequests) {
@@ -385,6 +401,72 @@ TEST(ServerStopsAndChangesToken) {
     CHECK(test.server.Start(options));
     CHECK(test.server.Token() != test.token);
     CHECK(Request(test.server.Port(), Get("/?t=" + test.token)).status == 403);
+}
+
+TEST(ServerStopsAtOnceWithAStalledDownload) {
+    TestServer test;
+    const fs::path file = TemporaryFolder() / L"stalled.bin";
+    std::ofstream(file, std::ios::binary) << std::string(64 * 1024 * 1024, 'x');
+    const auto ids = test.server.AddFiles({file});
+    SOCKET connection = Connect(test.port());
+    const std::string request = Get("/f/" + std::to_string(ids.at(0)) + "?t=" + test.token);
+    send(connection, request.data(), static_cast<int>(request.size()), 0);
+    // Nothing is read here: the PC's send ends up waiting.
+    CHECK(WaitFor([&] { return test.server.HasActiveTransfers(); }));
+    Sleep(500);
+    CHECK(test.server.HasActiveTransfers());
+    const ULONGLONG start = GetTickCount64();
+    test.server.Stop();
+    CHECK(GetTickCount64() - start < 2000);
+    CHECK(!test.server.HasActiveTransfers() && test.server.Transfers().at(0).state == TransferState::Failed);
+    closesocket(connection);
+    fs::remove(file);
+}
+
+TEST(ServerLimitsConnectionsPerDevice) {
+    TestServer test;
+    const std::string request = Get("/api/state?t=" + test.token);
+    std::vector<SOCKET> idle;
+    for (int i = 0; i < 12; ++i) idle.push_back(Connect(test.port()));
+    // The thirteenth is closed without an answer...
+    CHECK(Request(test.port(), request).status == 0);
+    // ...and there is room again once one of the others leaves.
+    closesocket(idle.back());
+    idle.pop_back();
+    CHECK(WaitFor([&] { return Request(test.port(), request).status == 200; }));
+    for (const SOCKET connection : idle) closesocket(connection);
+}
+
+TEST(ServerDropsEndlessHeadersButNotSlowUploads) {
+    ServerOptions options;
+    options.headTimeoutMs = 400;
+    TestServer test(options);
+    SOCKET connection = Connect(test.port());
+    const DWORD timeout = 50;
+    setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    const ULONGLONG start = GetTickCount64();
+    send(connection, "GET / HTTP/1.1\r\nX: ", 19, 0);
+    bool closed = false;
+    while (!closed && GetTickCount64() - start < 5000) {
+        // One more byte of a header that never ends.
+        send(connection, "a", 1, 0);
+        char byte;
+        const int received = recv(connection, &byte, 1, 0);
+        closed = received == 0 || (received < 0 && WSAGetLastError() != WSAETIMEDOUT);
+    }
+    closesocket(connection);
+    CHECK(closed && GetTickCount64() - start < 3000);
+
+    // A body may take as long as it needs.
+    connection = Connect(test.port());
+    const std::string head = "POST /api/upload?t=" + test.token + "&name=slow.txt HTTP/1.1\r\nContent-Length: 5\r\n\r\n";
+    send(connection, head.data(), static_cast<int>(head.size()), 0);
+    for (int i = 0; i < 5; ++i) {
+        Sleep(200);
+        send(connection, "s", 1, 0);
+    }
+    CHECK(WaitFor([&] { return fs::exists(test.folder / L"slow.txt"); }));
+    closesocket(connection);
 }
 
 TEST(ServerRejectsNonPrivatePeers) {
