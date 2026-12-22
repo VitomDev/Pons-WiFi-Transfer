@@ -62,6 +62,8 @@ private:
     void UpdateKeepAwake();
     void OpenTransfer(int row);
     void ShareText();
+    // True to go on: nothing unread would be replaced, or the user decided.
+    bool ConfirmReplaceUnreadText();
     // Shows the text a device sent, unless an unsent draft is in the box.
     void ShowReceivedText();
     void ApplyPort();

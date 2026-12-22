@@ -55,6 +55,8 @@ enum ControlId {
     kBackgroundRadio = 300,
     kKeepRunningButton = 400,
     kQuitButton,
+    kCopyAndSendButton,
+    kSendButton,
     kMenuOpen = 500,
     kMenuCopyLink,
     kMenuQuit,
@@ -124,16 +126,19 @@ std::wstring WindowText(HWND window) {
     return text;
 }
 
-void CopyToClipboard(HWND owner, const std::wstring& text) {
-    if (!OpenClipboard(owner)) return;
+bool CopyToClipboard(HWND owner, const std::wstring& text) {
+    if (!OpenClipboard(owner)) return false;
     EmptyClipboard();
+    bool done = false;
     const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
     if (HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
         memcpy(GlobalLock(memory), text.c_str(), bytes);
         GlobalUnlock(memory);
-        if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
+        done = SetClipboardData(CF_UNICODETEXT, memory) != nullptr;
+        if (!done) GlobalFree(memory);
     }
     CloseClipboard();
+    return done;
 }
 
 std::vector<std::filesystem::path> PickFiles(HWND owner, bool folders) {
@@ -1086,7 +1091,42 @@ void MainWindow::ChooseFolder() {
     InvalidateRect(window_, &folderLabel_, FALSE);
 }
 
+bool MainWindow::ConfirmReplaceUnreadText() {
+    for (;;) {
+        // Asked to the server, not to textWaiting_: a text may have arrived
+        // this very moment, or while the question was open.
+        const std::wstring received = server_.Text();
+        if (!HasVisibleText(received) || received == ToUnixLineBreaks(syncedText_) ||
+            received == ToUnixLineBreaks(WindowText(text_))) {
+            return true;
+        }
+        const std::wstring content = L"“" + OneLinePreview(received, 300) + L"”\n\nSending yours replaces it.";
+        const TASKDIALOG_BUTTON buttons[] = {
+            {kCopyAndSendButton, L"Copy it and send mine"}, {kSendButton, L"Send mine"}, {IDCANCEL, L"Cancel"}};
+        TASKDIALOGCONFIG config{sizeof(config)};
+        config.hwndParent = window_;
+        config.hInstance = instance_;
+        config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+        config.pszWindowTitle = L"Pons";
+        config.pszMainInstruction = L"A device sent other text you haven't seen";
+        config.pszContent = content.c_str();
+        config.cButtons = static_cast<UINT>(std::size(buttons));
+        config.pButtons = buttons;
+        config.nDefaultButton = kCopyAndSendButton;
+        int button = 0;
+        if (FAILED(TaskDialogIndirect(&config, &button, nullptr, nullptr))) return false;
+        if (button != kCopyAndSendButton && button != kSendButton) return false;
+        // Not copied (the clipboard was busy): it must not be lost either.
+        if (button == kCopyAndSendButton && !CopyToClipboard(window_, ToWindowsLineBreaks(received))) {
+            MessageBeep(MB_ICONWARNING);
+            continue;
+        }
+        if (server_.Text() == received) return true;
+    }
+}
+
 void MainWindow::ShareText() {
+    if (!ConfirmReplaceUnreadText()) return;
     syncedText_ = WindowText(text_);
     textWaiting_ = false;
     server_.SetText(ToUnixLineBreaks(syncedText_));
