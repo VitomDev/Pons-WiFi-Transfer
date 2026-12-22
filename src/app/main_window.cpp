@@ -370,7 +370,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         case WM_APP_SERVER:
             if (static_cast<ServerEvent>(wParam) == ServerEvent::TextFromDevice) {
-                SetWindowTextW(text_, ToWindowsLineBreaks(server_.Text()).c_str());
+                ShowReceivedText();
                 FLASHWINFO flash{sizeof(flash), window_, FLASHW_TRAY | FLASHW_TIMERNOFG, 3, 0};
                 if (GetForegroundWindow() != window_) FlashWindowEx(&flash);
             } else {
@@ -658,6 +658,12 @@ void MainWindow::Paint(HDC dc) {
     DrawTextIn(dc, textFont_, theme_.text, ReceiveFolder().wstring(), folderPath, DT_LEFT | DT_SINGLELINE | DT_PATH_ELLIPSIS);
     DrawTextIn(dc, headingFont_, theme_.text, L"Transfers", transfersHeading_, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     DrawTextIn(dc, headingFont_, theme_.text, L"Shared text", textHeading_, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (textWaiting_) {
+        RECT note = textHeading_;
+        note.left += Scale(100);
+        DrawTextIn(dc, smallFont_, theme_.accent, L"A device sent other text: clear yours to see it", note,
+                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
 }
 
 void MainWindow::DrawItem(const DRAWITEMSTRUCT& item) {
@@ -704,6 +710,10 @@ void MainWindow::OnCommand(int id, int code) {
             break;
         case kCopyText:
             CopyToClipboard(window_, WindowText(text_));
+            break;
+        case kTextBox:
+            // Once the draft is gone, what a device sent meanwhile shows up.
+            if (code == EN_CHANGE && textWaiting_) ShowReceivedText();
             break;
         case kPortBox:
             if (code == EN_KILLFOCUS) ApplyPort();
@@ -1077,7 +1087,21 @@ void MainWindow::ChooseFolder() {
 }
 
 void MainWindow::ShareText() {
-    server_.SetText(ToUnixLineBreaks(WindowText(text_)));
+    syncedText_ = WindowText(text_);
+    textWaiting_ = false;
+    server_.SetText(ToUnixLineBreaks(syncedText_));
+    InvalidateRect(window_, &textHeading_, FALSE);
+}
+
+void MainWindow::ShowReceivedText() {
+    const std::wstring received = ToWindowsLineBreaks(server_.Text());
+    const std::wstring current = WindowText(text_);
+    textWaiting_ = HasVisibleText(current) && current != syncedText_ && current != received;
+    if (!textWaiting_) {
+        syncedText_ = received;
+        if (current != received) SetWindowTextW(text_, received.c_str());
+    }
+    InvalidateRect(window_, &textHeading_, FALSE);
 }
 
 // --- Transfers ----------------------------------------------------------------

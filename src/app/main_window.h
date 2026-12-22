@@ -62,6 +62,8 @@ private:
     void UpdateKeepAwake();
     void OpenTransfer(int row);
     void ShareText();
+    // Shows the text a device sent, unless an unsent draft is in the box.
+    void ShowReceivedText();
     void ApplyPort();
 
     void OnCloseRequested();
@@ -106,6 +108,8 @@ private:
     std::wstring status_;
     std::wstring detail_;
     std::vector<Transfer> transferRows_;
+    std::wstring syncedText_;   // the text box as last sent or received
+    bool textWaiting_ = false;  // a device sent text while a draft was in the box
 
     UINT dpi_ = 96;
     Theme theme_{};

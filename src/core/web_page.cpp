@@ -125,6 +125,7 @@ R"PONS(<script>
 const token = new URLSearchParams(location.search).get("t") || "";
 const $ = (id) => document.getElementById(id);
 let textRevision = -1;
+let syncedText = "";     // as last shared; anything else in the box is a draft
 let textDirty = false;
 let ended = false;
 
@@ -186,8 +187,15 @@ async function refresh() {
     setOnline(true);
     renderFiles(state.files);
     if (state.folder) $("folderNote").textContent = "Files are saved in the " + state.folder + " folder on your PC.";
+    const shared = state.text.replace(/\r\n?/g, "\n");
+    // Both sides ended up with the same text: nothing left to send.
+    if (textDirty && $("text").value === shared) {
+      textDirty = false;
+      syncedText = shared;
+      textRevision = state.textRevision;
+    }
     if (state.textRevision !== textRevision && !textDirty && document.activeElement !== $("text")) {
-      $("text").value = state.text;
+      $("text").value = syncedText = shared;
       textRevision = state.textRevision;
     }
   } catch (error) {
@@ -257,18 +265,22 @@ function fail(job, message) {
 
 function finish() { uploading = false; next(); }
 
-$("text").addEventListener("input", () => { textDirty = true; });
+$("text").addEventListener("input", () => { textDirty = $("text").value !== syncedText; });
 
 $("sendText").addEventListener("click", async () => {
   const button = $("sendText");
   button.disabled = true;
   try {
-    const response = await fetch(api("/api/text"), { method: "POST", body: $("text").value });
+    const sent = $("text").value;
+    const response = await fetch(api("/api/text"), { method: "POST", body: sent });
     if (response.status === 403) { endSession(); return; }
-    const state = await response.json();
-    textRevision = state.textRevision;
-    textDirty = false;
-    button.textContent = "Sent ✓";
+    if (response.ok) {
+      textRevision = (await response.json()).textRevision;
+      syncedText = sent;
+      // What was typed while it was on its way is a new draft.
+      textDirty = $("text").value !== sent;
+    }
+    button.textContent = response.ok ? "Sent ✓" : response.status === 413 ? "Too long" : "Not sent";
     setTimeout(() => { button.textContent = "Send to PC"; }, 1500);
   } catch (error) {
     setOnline(false);
