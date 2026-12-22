@@ -254,6 +254,31 @@ TEST(KeepsReceivedFiles) {
     fs::remove_all(folder);
 }
 
+std::string ZoneMark(const fs::path& file) {
+    std::ifstream mark(L"\\\\?\\" + file.wstring() + L":Zone.Identifier", std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(mark), {});
+}
+
+TEST(MarksFilesWithLongPaths) {
+    constexpr char kMark[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    const fs::path root = TemporaryFolder() / L"mark";
+    fs::remove_all(root);
+    // From a short path to the longest one Windows allows without the prefix.
+    for (const size_t size : {size_t{120}, size_t{243}, size_t{244}, size_t{250}, size_t{MAX_PATH - 1}}) {
+        fs::path file = root;
+        fs::create_directories(file);
+        const size_t left = size - file.wstring().size() - 1;
+        file /= std::wstring(left - 4, L'n') + L".exe";
+        CHECK(file.wstring().size() == size);
+        std::ofstream(file) << "x";
+        CHECK(fs::exists(file));
+        CHECK(MarkFromAnotherComputer(file));
+        CHECK(ZoneMark(file) == kMark);
+    }
+    CHECK(!MarkFromAnotherComputer(root / L"missing" / L"a.txt"));
+    fs::remove_all(root);
+}
+
 TEST(BuildsAttachmentHeaders) {
     CHECK(AttachmentHeader(L"a b.txt") == "attachment; filename=\"a b.txt\"; filename*=UTF-8''a%20b.txt");
     CHECK(AttachmentHeader(L"\"ó\".txt") == "attachment; filename=\"___.txt\"; filename*=UTF-8''%22%C3%B3%22.txt");
@@ -388,6 +413,20 @@ TEST(ServerKeepsEverySimultaneousUpload) {
     std::ifstream mark(test.folder / L"same.jpg:Zone.Identifier", std::ios::binary);
     CHECK(std::string(std::istreambuf_iterator<char>(mark), {}) == "[ZoneTransfer]\r\nZoneId=3\r\n");
     mark.close();
+    fs::remove_all(test.folder);
+}
+
+TEST(ServerMarksUploadsWithLongNamesInLongFolders) {
+    TestServer test;
+    for (const size_t folderSize : {size_t{0}, size_t{180}, size_t{225}}) {
+        fs::path folder = test.folder;
+        if (folderSize) folder /= std::wstring(folderSize - folder.wstring().size() - 1, L'd');
+        test.server.SetReceiveFolder(folder);
+        CHECK(Request(test.port(), Post("/api/upload?t=" + test.token + "&name=" + std::string(400, 'n') + ".exe", "x")).status == 200);
+        const fs::path saved = test.server.Transfers().back().path;
+        CHECK(saved.parent_path() == folder && saved.extension() == L".exe");
+        CHECK(ZoneMark(saved) == "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
     fs::remove_all(test.folder);
 }
 

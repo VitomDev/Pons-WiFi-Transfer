@@ -56,6 +56,11 @@ inline constexpr wchar_t kPartialExtension[] = L".pons-part";
 std::filesystem::path KeepReceivedFile(const std::filesystem::path& partial, const std::filesystem::path& folder,
                                        const std::wstring& name);
 
+// The mark browsers put on downloads: Windows and Office then open the file
+// with their usual care. False when it could not be written: drives without
+// alternate streams (FAT) can't keep it.
+bool MarkFromAnotherComputer(const std::filesystem::path& file);
+
 // The Content-Disposition value that makes browsers save the file with its
 // real name, accents and all.
 std::string AttachmentHeader(std::wstring_view fileName);

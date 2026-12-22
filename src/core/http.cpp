@@ -248,6 +248,30 @@ std::filesystem::path KeepReceivedFile(const std::filesystem::path& partial, con
     return partial;
 }
 
+bool MarkFromAnotherComputer(const std::filesystem::path& file) {
+    // The stream's name counts for the path limit, so a long file name would
+    // go unmarked: the \\?\ prefix lifts the limit, on full paths only.
+    std::wstring path(32768, L'\0');
+    const DWORD length = GetFullPathNameW(file.c_str(), static_cast<DWORD>(path.size()), path.data(), nullptr);
+    if (length == 0 || length >= path.size()) return false;
+    path.resize(length);
+    if (path.starts_with(L"\\\\?\\")) {
+        // Has it already.
+    } else if (path.starts_with(L"\\\\")) {
+        path = L"\\\\?\\UNC" + path.substr(1);
+    } else {
+        path = L"\\\\?\\" + path;
+    }
+    constexpr char kMark[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    HANDLE stream = CreateFileW((path + L":Zone.Identifier").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (stream == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const bool marked = WriteFile(stream, kMark, sizeof(kMark) - 1, &written, nullptr) && written == sizeof(kMark) - 1;
+    CloseHandle(stream);
+    return marked;
+}
+
 std::string AttachmentHeader(std::wstring_view fileName) {
     // An ASCII fallback for old browsers, then the exact UTF-8 name (RFC 6266).
     std::string fallback;

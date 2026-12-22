@@ -76,18 +76,6 @@ bool SendJson(SOCKET socket, int status, const std::string& json, bool keepAlive
     return SendResponse(socket, status, "application/json; charset=utf-8", json, keepAlive);
 }
 
-// The mark browsers put on downloads: Windows and Office then open the file
-// with their usual care. Drives without alternate streams (FAT) can't keep it.
-void MarkFromAnotherComputer(const std::filesystem::path& file) {
-    constexpr char kMark[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
-    HANDLE stream = CreateFileW((file.wstring() + L":Zone.Identifier").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (stream == INVALID_HANDLE_VALUE) return;
-    DWORD written = 0;
-    WriteFile(stream, kMark, sizeof(kMark) - 1, &written, nullptr);
-    CloseHandle(stream);
-}
-
 bool SendError(SOCKET socket, int status, const std::string& message) {
     // Errors close the connection: what is left of the request is unknown.
     SendJson(socket, status, "{\"error\":\"" + JsonEscape(message) + "\"}", false);
@@ -446,8 +434,11 @@ bool Server::HandleUpload(SOCKET socket, const RequestHead& request, Body& body)
 
     std::filesystem::path saved;
     if (ok) {
-        MarkFromAnotherComputer(partial);
+        // Before it gets its real name, so it is never there unmarked; again
+        // afterwards if another program was in the way.
+        const bool marked = MarkFromAnotherComputer(partial);
         saved = KeepReceivedFile(partial, folder, name);
+        if (!marked) MarkFromAnotherComputer(saved);
     } else {
         DeleteFileW(partial.c_str());
     }
