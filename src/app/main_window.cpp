@@ -787,6 +787,12 @@ void MainWindow::CheckIdleAndNetwork() {
     }
     if (now - lastNetworkCheck_ < kNetworkCheckMs) return;
     lastNetworkCheck_ = now;
+    // Right after a network change the new address may not take connections
+    // yet, or the port may be free again by now.
+    if (state_ == ServerState::PortBusy) {
+        StartServer();
+        return;
+    }
     const auto address = FindLocalAddress();
     // Joined a network, or moved to another one: a new code for the new address.
     if ((state_ == ServerState::NoNetwork && address) ||
