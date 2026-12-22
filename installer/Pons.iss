@@ -1,8 +1,8 @@
 ; Pons WiFi Transfer installer (Inno Setup 6).
 ;
 ; Per-user install without administrator rights. Uninstalling removes the
-; settings too; received files stay where they were saved. A silent upgrade
-; starts Pons again only if it was running before.
+; settings too; received files stay where they were saved. A silent
+; install opens Pons; a silent upgrade, only if it was running before.
 ;
 ; Built by build.ps1, which passes /DBuildDir=<folder with Pons.exe>.
 
@@ -58,12 +58,14 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\Pons.exe"
 
 [Run]
 Filename: "{app}\Pons.exe"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
-; Silent upgrades (Vitool Box) bring back a Pons that was running.
-Filename: "{app}\Pons.exe"; Flags: nowait; Check: WizardSilent and WasRunning
+; Silent (Vitool Box): a first install opens Pons, an upgrade brings back one
+; that was running.
+Filename: "{app}\Pons.exe"; Flags: nowait; Check: WizardSilent and (WasRunning or not IsUpgrade)
 
 [Code]
 var
   PonsWasRunning: Boolean;
+  PonsWasInstalled: Boolean;
 
 // Pons stops its server and exits when its window gets WM_CLOSE.
 procedure CloseRunningPons;
@@ -89,8 +91,16 @@ begin
   Result := PonsWasRunning;
 end;
 
+function IsUpgrade: Boolean;
+begin
+  Result := PonsWasInstalled;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  // Looked up before this install writes it. SetupSetting gives the AppId as
+  // written above, with its doubled brace; ExpandConstant makes it one.
+  PonsWasInstalled := RegKeyExists(HKCU, ExpandConstant('Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1'));
   CloseRunningPons;
   Result := '';
 end;
