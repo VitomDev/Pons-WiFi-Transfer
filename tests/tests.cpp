@@ -544,6 +544,24 @@ TEST(ServerSharesText) {
     CHECK(Request(test.port(), Post("/api/text?t=" + test.token, std::string(70 * 1024, 'a'))).status == 413);
 }
 
+TEST(ServerKeepsUnseenTexts) {
+    TestServer test;
+    const std::string target = "/api/text?t=" + test.token;
+    test.server.SetText(L"from the PC");
+    CHECK(test.server.UnseenTexts().empty());
+    Request(test.port(), Post(target, "one"));
+    Request(test.port(), Post(target, "two"));
+    auto unseen = test.server.UnseenTexts();
+    CHECK(unseen.size() == 2 && unseen[0].text == L"one" && unseen[1].text == L"two" && test.server.Text() == L"two");
+    // One that arrives after looking is not forgotten with them.
+    Request(test.port(), Post(target, "three"));
+    test.server.ForgetUnseenTexts(unseen.back().revision);
+    unseen = test.server.UnseenTexts();
+    CHECK(unseen.size() == 1 && unseen[0].text == L"three");
+    for (int i = 0; i < 25; ++i) Request(test.port(), Post(target, std::to_string(i)));
+    CHECK(test.server.UnseenTexts().size() == 20 && test.server.UnseenTexts().back().text == L"24");
+}
+
 TEST(ServerKeepsConnectionsAlive) {
     TestServer test;
     SOCKET connection = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);

@@ -15,6 +15,7 @@ namespace {
 
 constexpr size_t kMaxHeadBytes = 16 * 1024;
 constexpr size_t kMaxTextBytes = 64 * 1024;
+constexpr size_t kMaxUnseenTexts = 20;
 constexpr size_t kChunkBytes = 256 * 1024;
 constexpr size_t kMaxConnections = 32;
 // Browsers open six at most: one device cannot take them all.
@@ -233,6 +234,16 @@ std::wstring Server::Text() const {
     return text_;
 }
 
+std::vector<ReceivedText> Server::UnseenTexts() const {
+    std::lock_guard lock(mutex_);
+    return unseenTexts_;
+}
+
+void Server::ForgetUnseenTexts(uint32_t revision) {
+    std::lock_guard lock(mutex_);
+    std::erase_if(unseenTexts_, [revision](const ReceivedText& received) { return received.revision <= revision; });
+}
+
 std::vector<Transfer> Server::Transfers() const {
     std::lock_guard lock(mutex_);
     return transfers_;
@@ -375,7 +386,8 @@ bool Server::Handle(SOCKET socket, const RequestHead& request, Body& body) {
         {
             std::lock_guard lock(mutex_);
             text_ = FromUtf8(text);
-            ++textRevision_;
+            unseenTexts_.push_back({++textRevision_, text_});
+            if (unseenTexts_.size() > kMaxUnseenTexts) unseenTexts_.erase(unseenTexts_.begin());
         }
         Notify(ServerEvent::TextFromDevice);
         return SendJson(socket, 200, StateJson(), request.keepAlive);

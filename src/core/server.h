@@ -40,6 +40,12 @@ struct Transfer {
 // Posted to the notify window as wParam of its message, from server threads.
 enum class ServerEvent : WPARAM { TransfersChanged = 1, TextFromDevice = 2 };
 
+// A text a device sent. The revision grows with each one.
+struct ReceivedText {
+    uint32_t revision = 0;
+    std::wstring text;
+};
+
 struct ServerOptions {
     uint32_t address = 0;  // host byte order; the server listens on this address only
     int port = 0;          // the first of ten ports tried
@@ -83,6 +89,11 @@ public:
 
     void SetText(const std::wstring& text);
     std::wstring Text() const;
+    // The texts from devices the PC's user has not seen yet, oldest first (the
+    // last twenty): Text() only has the latest one.
+    std::vector<ReceivedText> UnseenTexts() const;
+    // Seen, or not wanted: forgets those up to `revision`.
+    void ForgetUnseenTexts(uint32_t revision);
 
     std::vector<Transfer> Transfers() const;
     void ClearFinishedTransfers();
@@ -126,6 +137,7 @@ private:
     std::vector<Transfer> transfers_;
     std::wstring text_;
     uint32_t textRevision_ = 0;
+    std::vector<ReceivedText> unseenTexts_;
     uint32_t nextId_ = 1;
 
     std::atomic<ULONGLONG> lastActivity_{0};

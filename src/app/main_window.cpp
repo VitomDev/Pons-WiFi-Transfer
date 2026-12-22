@@ -1094,21 +1094,33 @@ void MainWindow::ChooseFolder() {
 bool MainWindow::ConfirmReplaceUnreadText() {
     for (;;) {
         // Asked to the server, not to textWaiting_: a text may have arrived
-        // this very moment, or while the question was open.
-        const std::wstring received = server_.Text();
-        if (!HasVisibleText(received) || received == ToUnixLineBreaks(syncedText_) ||
-            received == ToUnixLineBreaks(WindowText(text_))) {
+        // this very moment, or while the question was open. All of them go
+        // together, so copying one doesn't push another out of the clipboard.
+        const auto unseen = server_.UnseenTexts();
+        if (unseen.empty()) return true;
+        std::wstring received;
+        int count = 0;
+        for (const auto& [revision, text] : unseen) {
+            if (!HasVisibleText(text) || text == ToUnixLineBreaks(syncedText_) || text == ToUnixLineBreaks(WindowText(text_))) {
+                continue;
+            }
+            received += (count++ ? L"\n\n" : L"") + text;
+        }
+        const uint32_t last = unseen.back().revision;
+        if (count == 0) {
+            server_.ForgetUnseenTexts(last);
             return true;
         }
-        const std::wstring content = L"“" + OneLinePreview(received, 300) + L"”\n\nSending yours replaces it.";
+        const std::wstring content = L"“" + OneLinePreview(received, 300) + (count > 1 ? L"”\n\nSending yours replaces them." : L"”\n\nSending yours replaces it.");
         const TASKDIALOG_BUTTON buttons[] = {
-            {kCopyAndSendButton, L"Copy it and send mine"}, {kSendButton, L"Send mine"}, {IDCANCEL, L"Cancel"}};
+            {kCopyAndSendButton, count > 1 ? L"Copy them and send mine" : L"Copy it and send mine"}, {kSendButton, L"Send mine"}, {IDCANCEL, L"Cancel"}};
         TASKDIALOGCONFIG config{sizeof(config)};
         config.hwndParent = window_;
         config.hInstance = instance_;
         config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
         config.pszWindowTitle = L"Pons";
-        config.pszMainInstruction = L"A device sent other text you haven't seen";
+        config.pszMainInstruction = count > 1 ? L"Your devices sent other texts you haven't seen"
+                                              : L"A device sent other text you haven't seen";
         config.pszContent = content.c_str();
         config.cButtons = static_cast<UINT>(std::size(buttons));
         config.pButtons = buttons;
@@ -1121,7 +1133,11 @@ bool MainWindow::ConfirmReplaceUnreadText() {
             MessageBeep(MB_ICONWARNING);
             continue;
         }
-        if (server_.Text() == received) return true;
+        const auto now = server_.UnseenTexts();
+        if (now.empty() || now.back().revision == last) {
+            server_.ForgetUnseenTexts(last);
+            return true;
+        }
     }
 }
 
@@ -1134,11 +1150,13 @@ void MainWindow::ShareText() {
 }
 
 void MainWindow::ShowReceivedText() {
+    const auto unseen = server_.UnseenTexts();  // Before Text(), which may be newer.
     const std::wstring received = ToWindowsLineBreaks(server_.Text());
     const std::wstring current = WindowText(text_);
     textWaiting_ = HasVisibleText(current) && current != syncedText_ && current != received;
     if (!textWaiting_) {
         syncedText_ = received;
+        if (!unseen.empty()) server_.ForgetUnseenTexts(unseen.back().revision);
         if (current != received) SetWindowTextW(text_, received.c_str());
     }
     InvalidateRect(window_, &textHeading_, FALSE);
