@@ -22,10 +22,11 @@ Open Pons, scan the QR code with a phone camera (or open the link on another com
 - 📊 **Transfers list** on the PC with live progress; click a received file to show it in its folder
 - 🔒 **Private by design**
   - Every request needs a random per-session key, included in the QR code. **New link** changes it at once
-  - Only devices on your private network (home Wi-Fi) can connect
+  - Only devices with a private (local network) address can connect
   - The server stops after **15 minutes** without use (5, 15, 30, 60 minutes or never) and when you close Pons
 - 🕒 **Keep sharing after closing**: when you close the window, Pons asks whether to quit or keep running in the notification area for 15 minutes up to 4 hours, so someone can still download what you shared. Tick **Remember my choice** to skip the question
   - Half-received files never look complete, and names sent by other devices can't escape the chosen folder
+  - Received files are marked as coming from another device, like browser downloads, so Windows and Office open them with their usual care
 - 🌐 Changed Wi-Fi? Pons notices and shows a new code
 - 🌙 Clean Windows 11 look that follows your light or dark theme; the browser page follows the device's theme too
 - 🪶 Tiny: a ~0.7 MB program, a ~2.3 MB installer, no .NET or Visual C++ runtime needed
@@ -42,6 +43,14 @@ Download `PonsSetup.exe` from [Releases](https://github.com/VitomDev/Pons-WiFi-T
 - 🛡️ The first time Pons starts, **Windows Firewall** asks whether it may use the network: allow it on **Private networks** (home Wi-Fi). Public networks aren't needed
 
 Uninstalling (Settings → Apps) removes Pons and its settings. Files you received stay where they were saved.
+
+---
+
+## 🔓 What it doesn't protect
+
+- Files, text and the page travel as **plain HTTP, without encryption**. Someone on the same network who can capture its traffic could read them and see the link's key
+- A private address **doesn't mean a home network**: hotels, cafés, offices and universities use the same kind. Pons can't tell them apart, so there other people's devices can reach it too, though they still need the key
+- On a network you don't trust, don't share anything sensitive, and close Pons when you finish. If someone may have seen the link, use **New link**
 
 ---
 
