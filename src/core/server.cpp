@@ -409,7 +409,8 @@ bool Server::HandleUpload(SOCKET socket, const RequestHead& request, Body& body)
     // Another upload of the same name may create it first: take the next one.
     for (int tries = 0; tries < 100 && file == INVALID_HANDLE_VALUE; ++tries) {
         partial = UniquePath(folder, name + kPartialExtension);
-        file = CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        // Kept open, and shared with nobody, until the file has its final name.
+        file = CreateFileW(partial.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS) break;
     }
     if (file == INVALID_HANDLE_VALUE) return SendError(socket, 500, "The file could not be saved on the PC.");
@@ -430,18 +431,18 @@ bool Server::HandleUpload(SOCKET socket, const RequestHead& request, Body& body)
         lastActivity_ = GetTickCount64();
         UpdateTransfer(id, written);
     }
-    CloseHandle(file);
 
     std::filesystem::path saved;
     if (ok) {
         // Before it gets its real name, so it is never there unmarked; again
         // afterwards if another program was in the way.
         const bool marked = MarkFromAnotherComputer(partial);
-        saved = KeepReceivedFile(partial, folder, name);
-        if (!marked) MarkFromAnotherComputer(saved);
-    } else {
-        DeleteFileW(partial.c_str());
+        saved = KeepReceivedFile(file, written, partial, folder, name);
+        ok = !saved.empty();
+        if (ok && !marked) MarkFromAnotherComputer(saved);
     }
+    CloseHandle(file);
+    if (!ok) DeleteFileW(partial.c_str());
     FinishTransfer(id, ok, saved);
     if (!ok) return SendError(socket, 500, "The file could not be saved on the PC.");
     return SendJson(socket, 200, "{\"name\":\"" + JsonEscape(ToUtf8(saved.filename().wstring())) + "\"}", request.keepAlive);

@@ -9,7 +9,9 @@
 #include <cctype>
 #include <charconv>
 #include <cstdio>
+#include <cstring>
 #include <cwctype>
+#include <vector>
 
 namespace pons {
 
@@ -230,15 +232,38 @@ std::filesystem::path UniquePath(const std::filesystem::path& folder, const std:
     }
 }
 
-std::filesystem::path KeepReceivedFile(const std::filesystem::path& partial, const std::filesystem::path& folder,
-                                       const std::wstring& name) {
+namespace {
+
+bool HoldsBytes(HANDLE file, uint64_t size) {
+    FILE_STANDARD_INFO info{};
+    return GetFileInformationByHandleEx(file, FileStandardInfo, &info, sizeof(info)) && !info.DeletePending &&
+           static_cast<uint64_t>(info.EndOfFile.QuadPart) == size;
+}
+
+// Never replaces another file.
+bool RenameOpenFile(HANDLE file, const std::filesystem::path& target) {
+    const std::wstring& path = target.native();
+    const size_t bytes = path.size() * sizeof(wchar_t);
+    std::vector<uint8_t> buffer(sizeof(FILE_RENAME_INFO) + bytes);
+    auto* info = reinterpret_cast<FILE_RENAME_INFO*>(buffer.data());
+    info->ReplaceIfExists = FALSE;
+    info->FileNameLength = static_cast<DWORD>(bytes);
+    memcpy(info->FileName, path.data(), bytes);
+    return SetFileInformationByHandle(file, FileRenameInfo, info, static_cast<DWORD>(buffer.size())) != FALSE;
+}
+
+}  // namespace
+
+std::filesystem::path KeepReceivedFile(HANDLE file, uint64_t size, const std::filesystem::path& partial,
+                                       const std::filesystem::path& folder, const std::wstring& name) {
+    if (!HoldsBytes(file, size)) return {};
     constexpr int kBusyTries = 20;
     constexpr DWORD kBusyWaitMs = 100;
     int busy = 0;
     // Each lap that finds the name taken moves on to another one.
     for (int taken = 0; taken < 100;) {
         const std::filesystem::path target = UniquePath(folder, name);
-        if (MoveFileExW(partial.c_str(), target.c_str(), 0)) return target;
+        if (RenameOpenFile(file, target)) return target;
         const DWORD error = GetLastError();
         if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) {
             ++taken;
@@ -249,7 +274,7 @@ std::filesystem::path KeepReceivedFile(const std::filesystem::path& partial, con
             break;
         }
     }
-    return partial;
+    return HoldsBytes(file, size) ? partial : std::filesystem::path();
 }
 
 bool MarkFromAnotherComputer(const std::filesystem::path& file) {
@@ -266,8 +291,10 @@ bool MarkFromAnotherComputer(const std::filesystem::path& file) {
     } else {
         path = L"\\\\?\\" + path;
     }
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
     constexpr char kMark[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
-    HANDLE stream = CreateFileW((path + L":Zone.Identifier").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+    HANDLE stream = CreateFileW((path + L":Zone.Identifier").c_str(), GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
                                 FILE_ATTRIBUTE_NORMAL, nullptr);
     if (stream == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;

@@ -3,6 +3,8 @@
 // Small, dependency-free pieces of the HTTP server, kept apart so they can be
 // tested without sockets.
 
+#include <windows.h>
+
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -51,15 +53,18 @@ std::filesystem::path UniquePath(const std::filesystem::path& folder, const std:
 inline constexpr wchar_t kPartialExtension[] = L".pons-part";
 
 // Gives a completely received file its real name in `folder`, or the next
-// free one when another upload takes it first. Waits a moment for a program
-// that has the file open (an antivirus, say). If it still cannot be renamed
-// the file is left where it is, never deleted, and its current path returned.
-std::filesystem::path KeepReceivedFile(const std::filesystem::path& partial, const std::filesystem::path& folder,
-                                       const std::wstring& name);
+// free one when another upload takes it first. It works on the upload's own
+// handle (with DELETE access, sharing nothing), so no other program can remove
+// or replace the file in between. Waits a moment when Windows says it is busy.
+// If it still cannot be renamed the file is left where it is and `partial`
+// returned. Empty when the file is gone or doesn't hold `size` bytes.
+std::filesystem::path KeepReceivedFile(HANDLE file, uint64_t size, const std::filesystem::path& partial,
+                                       const std::filesystem::path& folder, const std::wstring& name);
 
 // The mark browsers put on downloads: Windows and Office then open the file
 // with their usual care. False when it could not be written: drives without
-// alternate streams (FAT) can't keep it.
+// alternate streams (FAT) can't keep it. Call it while a handle keeps the file
+// from being deleted: opening the mark of a missing file would create it.
 bool MarkFromAnotherComputer(const std::filesystem::path& file);
 
 // The Content-Disposition value that makes browsers save the file with its

@@ -232,30 +232,54 @@ TEST(FitsNamesInLongFolders) {
     CHECK(MaxNameLength(L"C:\\" + std::wstring(300, L'd')) == 16);
 }
 
+// A received file, open as the server keeps it.
+HANDLE CreatePartial(const fs::path& path, const std::string& content) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD written = 0;
+    WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
+    return file;
+}
+
 TEST(KeepsReceivedFiles) {
     const fs::path folder = TemporaryFolder() / L"keep";
     fs::remove_all(folder);
     fs::create_directories(folder);
     const fs::path partial = folder / L"a.txt.pons-part";
     std::ofstream(folder / L"a.txt") << "other";
-    std::ofstream(partial) << "x";
-    CHECK(KeepReceivedFile(partial, folder, L"a.txt") == folder / L"a (2).txt");
-    // Open in another program for a moment: waits for it.
-    std::ofstream(partial) << "y";
-    HANDLE scanner = CreateFileW(partial.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    std::thread release([&] {
-        Sleep(400);
-        CloseHandle(scanner);
-    });
-    const fs::path saved = KeepReceivedFile(partial, folder, L"b.txt");
-    release.join();
-    CHECK(saved == folder / L"b.txt");
-    // Never released: the file stays, complete, under its temporary name.
-    std::ofstream(partial) << "z";
-    scanner = CreateFileW(partial.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    CHECK(KeepReceivedFile(partial, folder, L"c.txt") == partial);
+    HANDLE file = CreatePartial(partial, "x");
+    // Until it has its name nobody else can delete it or open it.
+    CHECK(!DeleteFileW(partial.c_str()) && GetLastError() == ERROR_SHARING_VIOLATION);
+    CHECK(CreateFileW(partial.c_str(), GENERIC_READ, 7, nullptr, OPEN_EXISTING, 0, nullptr) == INVALID_HANDLE_VALUE);
+    CHECK(MarkFromAnotherComputer(partial));
+    CHECK(KeepReceivedFile(file, 1, partial, folder, L"a.txt") == folder / L"a (2).txt");
+    CloseHandle(file);
+    CHECK(fs::file_size(folder / L"a (2).txt") == 1 && fs::file_size(folder / L"a.txt") == 5 && !fs::exists(partial));
+
+    // Not what was received: no final name.
+    file = CreatePartial(partial, "yy");
+    CHECK(KeepReceivedFile(file, 3, partial, folder, L"b.txt").empty());
+    // Deleted in spite of everything (a driver can).
+    FILE_DISPOSITION_INFO gone{TRUE};
+    CHECK(SetFileInformationByHandle(file, FileDispositionInfo, &gone, sizeof(gone)));
+    CHECK(KeepReceivedFile(file, 2, partial, folder, L"b.txt").empty());
+    CloseHandle(file);
+    CHECK(!fs::exists(partial) && !fs::exists(folder / L"b.txt"));
+    // Marking a file that is gone doesn't bring back an empty one.
+    CHECK(!MarkFromAnotherComputer(partial) && !fs::exists(partial));
+
+    // It cannot be renamed: it stays, complete, under its temporary name.
+    file = CreatePartial(partial, "zzz");
+    CHECK(MarkFromAnotherComputer(partial));
+    CHECK(KeepReceivedFile(file, 3, partial, folder / L"missing", L"c.txt") == partial);
+    CHECK(fs::exists(partial));
+    // A program reading its mark doesn't get in the way.
+    HANDLE scanner = CreateFileW((partial.wstring() + L":Zone.Identifier").c_str(), GENERIC_READ,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(scanner != INVALID_HANDLE_VALUE);
+    const fs::path saved = KeepReceivedFile(file, 3, partial, folder, L"c.txt");
     CloseHandle(scanner);
-    CHECK(fs::exists(partial) && !fs::exists(folder / L"c.txt"));
+    CloseHandle(file);
+    CHECK(saved == folder / L"c.txt" && fs::file_size(saved) == 3);
     fs::remove_all(folder);
 }
 
@@ -433,6 +457,44 @@ TEST(ServerMarksUploadsWithLongNamesInLongFolders) {
         CHECK(ZoneMark(saved) == "[ZoneTransfer]\r\nZoneId=3\r\n");
     }
     fs::remove_all(test.folder);
+}
+
+TEST(ServerSurvivesAProgramThatDeletesUploads) {
+    TestServer test;
+    fs::create_directories(test.folder);
+    // Deletes the temporary file as soon as anything lets it.
+    const fs::path partial = test.folder / L"race.bin.pons-part";
+    std::atomic<bool> run{true};
+    std::vector<std::thread> hunters;
+    for (int i = 0; i < 3; ++i) {
+        hunters.emplace_back([&] {
+            while (run) DeleteFileW(partial.c_str());
+        });
+    }
+    // Another one opens it and keeps it a while.
+    hunters.emplace_back([&] {
+        while (run) {
+            HANDLE held = CreateFileW(partial.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (held == INVALID_HANDLE_VALUE) continue;
+            Sleep(5);
+            CloseHandle(held);
+        }
+    });
+    int bad = 0;
+    for (int i = 0; i < 300; ++i) {
+        const bool answered =
+            Request(test.port(), Post("/api/upload?t=" + test.token + "&name=race.bin", std::string(5000, 'r'))).status == 200;
+        std::error_code error;
+        const fs::path saved = test.folder / L"race.bin";
+        const bool complete = fs::exists(saved, error) && fs::file_size(saved, error) == 5000;
+        // Whatever happens, the answer is true and nothing broken has the name.
+        if (answered != complete || (!complete && fs::exists(saved, error))) ++bad;
+        fs::remove(saved, error);
+    }
+    run = false;
+    for (auto& hunter : hunters) hunter.join();
+    fs::remove_all(test.folder);
+    CHECK(bad == 0);
 }
 
 TEST(ServerDropsIncompleteUploads) {
