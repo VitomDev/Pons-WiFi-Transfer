@@ -34,7 +34,8 @@ std::string JsonEscape(std::string_view text);
 
 // A safe file name for anything a device sends: no folders, reserved
 // characters, device names or invisible characters that change how the name
-// reads ("gpj.exe" shown as "exe.jpg"), never empty. Longer ones than
+// reads ("gpj.exe" shown as "exe.jpg"), never empty. The harmless direction
+// marks around Arabic and Hebrew names or WhatsApp's files are dropped. Longer ones than
 // `maxLength` are cut, keeping the extension.
 inline constexpr size_t kMaxNameLength = 200;
 std::wstring SanitizeFileName(std::wstring_view name, size_t maxLength = kMaxNameLength);

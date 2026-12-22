@@ -166,10 +166,11 @@ std::string JsonEscape(std::string_view text) {
 
 namespace {
 
-// Direction marks, embeddings, overrides and isolates.
-bool IsBidiControl(wchar_t c) {
-    return c == 0x061C || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);
-}
+// Invisible and without effect on the letters next to them.
+bool IsDirectionMark(wchar_t c) { return c == 0x061C || c == 0x200E || c == 0x200F; }
+
+// Embeddings, overrides and isolates: they can turn a name around.
+bool IsBidiControl(wchar_t c) { return (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069); }
 
 }  // namespace
 
@@ -179,7 +180,10 @@ std::wstring SanitizeFileName(std::wstring_view name, size_t maxLength) {
     if (slash != std::wstring_view::npos) name.remove_prefix(slash + 1);
 
     std::wstring result;
-    for (const wchar_t c : name) result += c < 0x20 || IsBidiControl(c) || wcschr(L"<>:\"|?*", c) ? L'_' : c;
+    for (const wchar_t c : name) {
+        if (IsDirectionMark(c)) continue;
+        result += c < 0x20 || IsBidiControl(c) || wcschr(L"<>:\"|?*", c) ? L'_' : c;
+    }
     while (!result.empty() && (result.back() == L'.' || result.back() == L' ')) result.pop_back();
     while (!result.empty() && result.front() == L' ') result.erase(0, 1);
     if (result.size() > maxLength) {

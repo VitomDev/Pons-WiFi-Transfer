@@ -201,7 +201,12 @@ TEST(SanitizesFileNames) {
     CHECK(longName.size() == 200 && longName.ends_with(L".jpeg"));
     // Reads as "photo exe.jpg", but is a program.
     CHECK(SanitizeFileName(L"photo \u202Egpj.exe") == L"photo _gpj.exe");
-    CHECK(SanitizeFileName(L"\u2066a\u2069\u200F\u061C.txt") == L"_a___.txt");
+    CHECK(SanitizeFileName(L"\u2066a\u2069.txt") == L"_a_.txt");
+    // Direction marks alone do no harm.
+    CHECK(SanitizeFileName(L"\u200EWhatsApp Image.jpg") == L"WhatsApp Image.jpg");
+    CHECK(SanitizeFileName(L"\u200F\u05E9\u05DC\u05D5\u05DD\u200F.pdf") == L"\u05E9\u05DC\u05D5\u05DD.pdf");
+    CHECK(SanitizeFileName(L"\u200E\u202Egpj.exe") == L"_gpj.exe");
+    CHECK(SanitizeFileName(L"\u200ECON") == L"_CON" && SanitizeFileName(L"\u200E") == L"file");
     CHECK(SanitizeFileName(L"0123456789abcdefgh.txt", 16) == L"0123456789ab.txt");
     CHECK(SanitizeFileName(L"0123456789a\U0001F600.txt", 16) == L"0123456789a.txt");
 }
