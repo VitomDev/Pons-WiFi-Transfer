@@ -677,7 +677,7 @@ void MainWindow::OnCommand(int id, int code) {
             if (state_ == ServerState::Running) CopyToClipboard(window_, server_.Url());
             break;
         case kNewLink:
-            StartServer();
+            if (ConfirmStopTransfers(L"Make a new link")) StartServer();
             break;
         case kAddFiles:
             ChooseFiles();
@@ -756,6 +756,15 @@ void MainWindow::StartServer() {
     for (HWND button : buttons_) InvalidateRect(button, nullptr, FALSE);
 }
 
+bool MainWindow::ConfirmStopTransfers(const wchar_t* action) {
+    if (!server_.HasActiveTransfers()) return true;
+    const std::wstring question = std::wstring(L"A transfer is still in progress. ") + action + L" and stop it?";
+    confirming_ = true;
+    const int answer = MessageBoxW(window_, question.c_str(), L"Pons", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+    confirming_ = false;
+    return answer == IDYES;
+}
+
 void MainWindow::UpdateQr() {
     qr_ = {};
     if (state_ == ServerState::Running) {
@@ -816,6 +825,8 @@ void MainWindow::UpdateStatus() {
 }
 
 void MainWindow::ApplyPort() {
+    // The question below takes the focus from the box, which applies it again.
+    if (confirming_) return;
     const int port = _wtoi(WindowText(port_).c_str());
     if (!IsValidPort(port)) {
         SetWindowTextW(port_, std::to_wstring(settings_.port).c_str());
@@ -823,6 +834,10 @@ void MainWindow::ApplyPort() {
         return;
     }
     if (port == settings_.port) return;
+    if (!ConfirmStopTransfers(L"Change the port")) {
+        SetWindowTextW(port_, std::to_wstring(settings_.port).c_str());
+        return;
+    }
     settings_.port = port;
     settings_.Save();
     StartServer();

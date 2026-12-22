@@ -46,6 +46,8 @@ private:
     void OnCommand(int id, int code);
 
     void StartServer();
+    // Asks before `action` ("Make a new link") cuts a running transfer.
+    bool ConfirmStopTransfers(const wchar_t* action);
     void UpdateQr();
     void CheckIdleAndNetwork();
     void UpdateStatus();
@@ -90,6 +92,7 @@ private:
     UINT taskbarCreatedMessage_ = 0;
     // The idle timeout counts from here at the earliest (e.g. back from the tray).
     ULONGLONG idleSince_ = 0;
+    bool confirming_ = false;
 
     Server server_;
     Settings settings_;
